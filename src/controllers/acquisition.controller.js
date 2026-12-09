@@ -1,54 +1,47 @@
-const kunnaService = require(
-    '../services/kunna.service'
-);
+const kunnaService = require('../services/kunna.service');
+const Sample = require('../models/sample.model');
 
-const sampleService = require(
-    '../services/sample.service'
-);
-
-function health(req, res) {
-
+const healthCheck = (req, res) => {
     res.status(200).json({
         status: 'ok',
         service: 'acquisition-service'
     });
-}
+};
 
-async function createSample(req, res) {
-
+const createSample = async (req, res) => {
     try {
+        const sampleData = await kunnaService.acquireSample();
 
-        // Obtener las features
-        const features = await kunnaService.getFeatures();
-
-        // Almacenar la muestra
-        const sample = await sampleService.saveSample(features);
-
-        // Construir la respuesta según el contrato
-        res.status(201).json({
-            dataId: sample._id,
-            features: sample.features,
-            featureCount: sample.featureCount,
-            createdAt: sample.createdAt
+        const newSample = new Sample({
+            features: sampleData.features,
+            featureCount: sampleData.featureCount,
+            scalerVersion: sampleData.scalerVersion,
+            source: sampleData.source,
+            targetDate: sampleData.targetDate,
+            dailyValues: sampleData.dailyValues,
+            kunnaMeta: sampleData.kunnaMeta,
+            fetchMeta: sampleData.fetchMeta
         });
 
+        const savedSample = await newSample.save();
+
+        res.status(201).json({
+            dataId: savedSample._id,
+            features: savedSample.features,
+            featureCount: savedSample.featureCount,
+            scalerVersion: savedSample.scalerVersion,
+            createdAt: savedSample.createdAt
+        });
     } catch (error) {
-
-        if (error.code === 'NOT_IMPLEMENTED') {
-            return res.status(501).json({
-                message: error.message
-            });
-        }
-
-        console.error(error);
-
+        console.error('Error en createSample:', error);
         res.status(500).json({
-            message: 'Internal server error'
+            error: 'Error al adquirir o guardar la muestra',
+            details: error.message
         });
     }
-}
+};
 
 module.exports = {
-    health,
+    healthCheck,
     createSample
 };
