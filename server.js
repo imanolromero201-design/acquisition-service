@@ -4,24 +4,19 @@ const mongoose = require('mongoose');
 const app = require('./src/app');
 
 const PORT = process.env.PORT || 3001;
-const MONGO_URI = process.env.MONGO_URI;
 
-async function startServer() {
-    try {
-        if (!MONGO_URI) {
-            throw new Error('La variable de entorno MONGO_URI no está definida');
-        }
+async function iniciar() {
 
-        await mongoose.connect(MONGO_URI);
-        console.log('Conectado a MongoDB');
+    await mongoose.connect(process.env.MONGO_URI);
 
-        app.listen(PORT, () => {
-            console.log(`Servidor acquisition-service escuchando en http://localhost:${PORT}`);
-        });
-    } catch (error) {
-        console.error('Error al iniciar acquisition-service:', error);
-        process.exit(1);
-    }
+    console.log('Conectado a MongoDB');
+
+    app.listen(PORT, () => {
+        console.log(`Servidor en http://localhost:${PORT}`);
+    });
 }
 
-startServer();
+iniciar().catch(error => {
+    console.error('Error al iniciar el servidor:', error);
+    process.exit(1);
+});

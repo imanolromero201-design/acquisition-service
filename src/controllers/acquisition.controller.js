@@ -1,47 +1,44 @@
 const kunnaService = require('../services/kunna.service');
-const Sample = require('../models/sample.model');
+const sampleService = require('../services/sample.service');
+function health(req, res) {
 
-const healthCheck = (req, res) => {
     res.status(200).json({
         status: 'ok',
         service: 'acquisition-service'
     });
-};
+}
 
-const createSample = async (req, res) => {
+async function createSample(req, res) {
+
     try {
         const sampleData = await kunnaService.acquireSample();
 
-        const newSample = new Sample({
-            features: sampleData.features,
-            featureCount: sampleData.featureCount,
-            scalerVersion: sampleData.scalerVersion,
-            source: sampleData.source,
-            targetDate: sampleData.targetDate,
-            dailyValues: sampleData.dailyValues,
-            kunnaMeta: sampleData.kunnaMeta,
-            fetchMeta: sampleData.fetchMeta
-        });
-
-        const savedSample = await newSample.save();
-
+        const sample = await sampleService.saveSample(sampleData);
+        // Construir la respuesta según el contrato
         res.status(201).json({
-            dataId: savedSample._id,
-            features: savedSample.features,
-            featureCount: savedSample.featureCount,
-            scalerVersion: savedSample.scalerVersion,
-            createdAt: savedSample.createdAt
+            dataId: sample._id,
+            features: sample.features,
+            featureCount: sample.featureCount,
+            createdAt: sample.createdAt
         });
+
     } catch (error) {
-        console.error('Error en createSample:', error);
+
+        if (error.code === 'NOT_IMPLEMENTED') {
+            return res.status(501).json({
+                message: error.message
+            });
+        }
+
+        console.error(error);
+
         res.status(500).json({
-            error: 'Error al adquirir o guardar la muestra',
-            details: error.message
+            message: 'Internal server error'
         });
     }
-};
+}
 
 module.exports = {
-    healthCheck,
+    health,
     createSample
 };

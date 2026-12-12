@@ -1,120 +1,184 @@
+require('dotenv').config();
+
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { getCACertificates, setDefaultCACertificates } = require('node:tls');
+
 const KUNNA_URL = process.env.KUNNA_URL;
 const TOKEN = process.env.TOKEN;
-const KUNNA_ALIAS = process.env.KUNNA_ALIAS;
+const ALIAS = process.env.KUNNA_ALIAS;
+
+if (URL.canParse(KUNNA_URL) && new URL(KUNNA_URL).origin === 'https://api.kunna.io') {
+    // Kunna no envía el certificado intermedio que completa su cadena TLS.
+    const intermediate = readFileSync(
+        join(__dirname, '../certs/DonDominioRSADVSSLCA2.pem'),
+        'utf8'
+    );
+
+    setDefaultCACertificates([
+        ...getCACertificates('default'),
+        intermediate
+    ]);
+}
+
+function getTimeRange() {
+
+    const now = new Date();
+    const predictionDate = new Date(now);
+
+    if (now.getHours() >= 23) {
+        predictionDate.setDate(predictionDate.getDate() + 1);
+    }
+
+    predictionDate.setHours(0, 0, 0, 0);
+
+    const timeEnd = new Date(predictionDate);
+    timeEnd.setMilliseconds(-1);
+
+    const timeStart = new Date(predictionDate);
+    timeStart.setDate(timeStart.getDate() - 3);
+
+    return {
+        predictionDate,
+        timeStart,
+        timeEnd
+    };
+}
 
 async function fetchKunna(timeStart, timeEnd) {
-    const url = `${KUNNA_URL}/${TOKEN}`;
 
     const headers = {
-        'Content-Type': 'application/json'
+        "Content-Type": "application/json",
+        "x-token-open-api": TOKEN
     };
 
     const body = {
-        time_start: timeStart.toISOString(),
-        time_end: timeEnd.toISOString(),
+        time_range: {
+            start: timeStart.toISOString(),
+            end: timeEnd.toISOString()
+        },
         filters: [
-            { filter: 'name', values: ['1d'] },
-            { filter: 'alias', values: [KUNNA_ALIAS] }
+            {
+                field: "magnitude",
+                values: ["electricityfacility"]
+            },
+            {
+                field: "device_id",
+                values: [ALIAS]
+            }
         ],
-        limit: 100,
-        count: false,
-        order: 'DESC'
+        aggregation: {
+            operations: "sum",
+            interval_minutes: 1440,
+            group_by: "device_id"
+        }
     };
 
-    const response = await fetch(url, {
-        method: 'POST',
+    const response = await fetch(KUNNA_URL, {
+        method: "POST",
         headers: headers,
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        redirect: "error"
     });
 
     if (!response.ok) {
-        throw new Error(`KUNNA_BAD_STATUS:${response.status}`);
+        const error = await response.json().catch(() => null);
+        const code = error?.code;
+
+        const detail = typeof code === "string" && /^\d{5}-\d{5}$/.test(code)
+            ? ` (${code})`
+            : "";
+
+        throw new Error(`KUNNA_BAD_STATUS: ${response.status}${detail}`);
     }
 
-    const json = await response.json();
-    const result = json.result;
+    const data = await response.json();
 
-    if (!result || !Array.isArray(result.columns) || !Array.isArray(result.values)) {
-        throw new Error('KUNNA_INVALID_RESULT');
-    }
-
-    return result;
+    return data;
 }
 
-function buildFeatures(kunnaResult, targetDate) {
-    const valueIdx = kunnaResult.columns.indexOf('value');
-    const timeIdx = kunnaResult.columns.indexOf('time');
+function processMeasurements(data) {
 
-    if (valueIdx === -1 || timeIdx === -1) {
-        throw new Error('KUNNA_MISSING_COLUMNS');
+    const records = data?.data?.records;
+
+    if (!Array.isArray(records) || records.length !== 3) {
+        throw new Error("KUNNA_INVALID_MEASUREMENTS: se esperaban tres registros diarios");
     }
 
-    if (kunnaResult.values.length < 3) {
-        throw new Error('KUNNA_INSUFFICIENT_DATA');
-    }
+    const measurements = [];
 
-    // Extraemos los 3 últimos días disponibles (ordenados de más reciente a más antiguo)
-    const lastThree = kunnaResult.values.slice(0, 3);
-    const dailyValues = lastThree.map((row) => Number(row[valueIdx]));
-    const daysUsed = lastThree.map((row) => String(row[timeIdx]));
+    for (const record of records) {
 
-    const [consumoD1, consumoD2, consumoD3] = dailyValues;
-
-    // Variables temporales para la fecha objetivo de predicción
-    const hour = targetDate.getHours();
-    const dayOfWeek = targetDate.getDay();
-    const month = targetDate.getMonth() + 1;
-    const dayOfMonth = targetDate.getDate();
-
-    const features = [
-        consumoD1,
-        consumoD2,
-        consumoD3,
-        hour,
-        dayOfWeek,
-        month,
-        dayOfMonth
-    ];
-
-    return {
-        features,
-        dailyValues,
-        daysUsed
-    };
-}
-
-async function acquireSample(targetDateInput) {
-    const now = new Date();
-    const targetDate = targetDateInput ? new Date(targetDateInput) : now;
-
-    // Ventana de consulta: últimos 7 días para asegurar al menos 3 registros diarios
-    const timeEnd = now;
-    const timeStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-    const kunnaResult = await fetchKunna(timeStart, timeEnd);
-    const { features, dailyValues, daysUsed } = buildFeatures(kunnaResult, targetDate);
-
-    return {
-        features,
-        featureCount: features.length,
-        scalerVersion: process.env.SCALER_VERSION || 'v1',
-        source: 'kunna',
-        targetDate,
-        dailyValues,
-        kunnaMeta: {
-            alias: KUNNA_ALIAS,
-            name: '1d',
-            daysUsed
-        },
-        fetchMeta: {
-            timeStart,
-            timeEnd,
-            source: 'kunna'
+        if (!Number.isFinite(record?.value) || !Number.isFinite(Date.parse(record.timestamp))) {
+            throw new Error("KUNNA_INVALID_MEASUREMENTS: fecha o consumo inválido");
         }
+
+        // Usamos timestamp para coincidir con sample.model.js.
+        measurements.push({
+            timestamp: record.timestamp,
+            consumption: record.value
+        });
+    }
+
+    measurements.sort(
+        (a, b) => new Date(b.timestamp) - new Date(a.timestamp)
+    );
+
+    return measurements;
+}
+
+function buildFeatures(measurements, predictionDate) {
+
+    const consumo_t = measurements[0].consumption;
+    const consumo_t_1 = measurements[1].consumption;
+    const consumo_t_2 = measurements[2].consumption;
+
+    const hora = predictionDate.getHours();
+    const dia_semana = (predictionDate.getDay() + 6) % 7;
+    const mes = predictionDate.getMonth() + 1;
+    const dia_mes = predictionDate.getDate();
+
+    return [
+        consumo_t,
+        consumo_t_1,
+        consumo_t_2,
+        hora,
+        dia_semana,
+        mes,
+        dia_mes
+    ];
+}
+
+async function acquireSample() {
+
+    const timeRange = getTimeRange();
+
+    const data = await fetchKunna(
+        timeRange.timeStart,
+        timeRange.timeEnd
+    );
+
+    const measurements = processMeasurements(data);
+
+    const features = buildFeatures(
+        measurements,
+        timeRange.predictionDate
+    );
+
+    return {
+        source: "KUNNA",
+        deviceId: ALIAS,
+        magnitude: "electricityfacility",
+        metric: "kWh",
+        timeStart: timeRange.timeStart,
+        timeEnd: timeRange.timeEnd,
+        predictionDate: timeRange.predictionDate,
+        measurements: measurements,
+        features: features,
+        featureCount: features.length
     };
 }
 
 module.exports = {
-    fetchKunna,
     acquireSample
 };

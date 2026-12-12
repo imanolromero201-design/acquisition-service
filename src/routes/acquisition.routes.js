@@ -1,8 +1,12 @@
 const express = require('express');
-const router = express.Router();
-const acquisitionController = require('../controllers/acquisition.controller');
+const controller = require('../controllers/acquisition.controller');
 
-router.get('/health', acquisitionController.healthCheck);
-router.post('/samples', acquisitionController.createSample);
+const router = express.Router();
+
+// Comprobar el estado del microservicio
+router.get('/health', controller.health);
+
+// Adquirir y almacenar una nueva muestra
+router.post('/samples', controller.createSample);
 
 module.exports = router;
